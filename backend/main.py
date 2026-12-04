@@ -23,6 +23,8 @@ from backend.core.config import (
     FRONTEND_ORIGINS,
     JWT_SECRET,
     JWT_SECRET_CONFIGURED,
+    OAUTH_CLIENT_ID,
+    OAUTH_CLIENT_SECRET,
     AI_INPUT_COST_PER_1M,
     AI_OUTPUT_COST_PER_1M,
 )
@@ -87,6 +89,8 @@ def startup() -> None:
         raise RuntimeError("KANAKKU_JWT_SECRET must be set to at least 32 characters in production")
     if (ADMIN_EMAIL and not ADMIN_PASSWORD) or (ADMIN_PASSWORD and not ADMIN_EMAIL):
         raise RuntimeError("Set both KANAKKU_ADMIN_EMAIL and KANAKKU_ADMIN_PASSWORD to bootstrap the admin")
+    if bool(OAUTH_CLIENT_ID) != bool(OAUTH_CLIENT_SECRET):
+        raise RuntimeError("Set both OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET, or leave both blank")
     if ADMIN_PASSWORD and len(ADMIN_PASSWORD) < 8:
         raise RuntimeError("KANAKKU_ADMIN_PASSWORD must contain at least 8 characters")
     ai_configuration = (AI_API_URL, AI_API_KEY, AI_MODEL)

@@ -1,7 +1,7 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
-  BookOpen, CircleHelp, CreditCard, Heart, House, LogOut, Plus, ShieldCheck,
-  Sparkles,
+  BookOpen, ChevronDown, CircleHelp, CreditCard, Heart, House, LoaderCircle, LogOut, Plus,
+  ShieldCheck, Sparkles,
 } from "lucide-react";
 import AdminPage from "./features/admin/AdminPage";
 import AuthPage from "./features/auth/AuthPage";
@@ -11,10 +11,73 @@ import {
 import SharedExpensesPage from "./features/finance/SharedExpensesPage";
 import UserGuidePage from "./features/guide/UserGuidePage";
 import { ApiError, apiRequest } from "./shared/api/client";
+import { clearFinanceCache, readFinanceCache, writeFinanceCache } from "./shared/financeCache";
 import { currentMonth, today } from "./shared/format";
 import { ChatMessage, Dashboard, Entry, FinanceView, Loan, ModalState, SharedExpense, User } from "./shared/types";
 
 type Screen = FinanceView | "admin";
+
+type ProfileMenuProps = {
+  user: User;
+  onSignOut: () => void;
+  compact?: boolean;
+};
+
+function ProfileMenu({ user, onSignOut, compact = false }: ProfileMenuProps) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOnOutsideClick(event: PointerEvent) {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setOpen(false);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open]);
+
+  return (
+    <div className={`profile-menu ${compact ? "profile-menu-sidebar" : "profile-menu-topbar"}`} ref={menuRef}>
+      <button
+        type="button"
+        className={`profile-trigger ${compact ? "profile-trigger-sidebar" : "profile-trigger-topbar"}`}
+        aria-label="Open account menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className={`avatar ${compact ? "" : "top-avatar"}`}>{user.email.slice(0, 1).toUpperCase()}</span>
+        {compact && (
+          <>
+            <span className="profile-copy">
+              <strong>{user.email}</strong>
+              <span>{user.role === "admin" ? "Administrator" : "Personal space"}</span>
+            </span>
+            <ChevronDown size={15} className={`profile-chevron ${open ? "is-open" : ""}`} />
+          </>
+        )}
+      </button>
+      {open && (
+        <div className="profile-dropdown" role="menu" aria-label="Account options">
+          <div className="profile-dropdown-user">
+            <strong>{user.email}</strong>
+            <span>{user.role === "admin" ? "Administrator" : "Personal space"}</span>
+          </div>
+          <button type="button" className="profile-dropdown-signout" role="menuitem" onClick={onSignOut}>
+            <LogOut size={15} />
+            Sign out
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -26,11 +89,13 @@ export default function App() {
   const [splits, setSplits] = useState<SharedExpense[]>([]);
   const [modal, setModal] = useState<ModalState>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [undoAvailable, setUndoAvailable] = useState(false);
   const [redoAvailable, setRedoAvailable] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const financeRequestId = useRef(0);
   const [settlingMemberId, setSettlingMemberId] = useState<number | null>(null);
   const [payingLoanId, setPayingLoanId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -56,38 +121,65 @@ export default function App() {
 
   useEffect(() => {
     const handleExpiredSession = () => {
+      clearFinanceCache();
       setUser(null);
       setDashboard(null);
       setEntries([]);
+      setSplits([]);
       setError("Your session expired. Please sign in again.");
     };
     window.addEventListener("kanakku:session-expired", handleExpiredSession);
     return () => window.removeEventListener("kanakku:session-expired", handleExpiredSession);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (!user || screen === "admin") return;
-    setLoading(true);
+  useEffect(() => {
+    if (!user) return;
+    const requestId = ++financeRequestId.current;
+    const cached = readFinanceCache(user.id, month);
+    if (cached) {
+      setDashboard(cached.dashboard);
+      setEntries(cached.entries);
+      setSplits(cached.splits);
+      setLoading(false);
+    } else {
+      setDashboard(null);
+      setEntries([]);
+      setSplits([]);
+      setLoading(true);
+    }
+    setRefreshing(true);
     setError("");
-    try {
-      const [summary, userEntries, sharedExpenses] = await Promise.all([
+    Promise.all([
         apiRequest<Dashboard>(`/api/dashboard?month=${month}`),
         apiRequest<Entry[]>(`/api/entries?month=${month}`),
         apiRequest<SharedExpense[]>("/api/shared-expenses"),
-      ]);
-      setDashboard(summary);
-      setEntries(userEntries);
-      setSplits(sharedExpenses);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not load your finances.");
-    } finally {
-      setLoading(false);
-    }
-  }, [month, refreshKey, screen, user]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+      ])
+      .then(([summary, userEntries, sharedExpenses]) => {
+        if (requestId !== financeRequestId.current) return;
+        setDashboard(summary);
+        setEntries(userEntries);
+        setSplits(sharedExpenses);
+        writeFinanceCache({
+          userId: user.id,
+          month,
+          dashboard: summary,
+          entries: userEntries,
+          splits: sharedExpenses,
+        });
+        setLoading(false);
+      })
+      .catch((reason: unknown) => {
+        if (requestId !== financeRequestId.current) return;
+        setError(reason instanceof Error ? reason.message : "Could not load your finances.");
+        setLoading(false);
+      })
+      .finally(() => {
+        if (requestId === financeRequestId.current) setRefreshing(false);
+      });
+    return () => {
+      if (requestId === financeRequestId.current) financeRequestId.current += 1;
+    };
+  }, [month, refreshKey, user]);
 
   useEffect(() => {
     if (!user) return;
@@ -108,6 +200,7 @@ export default function App() {
   async function signOut() {
     try {
       await apiRequest("/api/auth/logout", { method: "POST" });
+      clearFinanceCache(user?.id);
       setUser(null);
       setScreen("overview");
       setDashboard(null);
@@ -264,6 +357,7 @@ export default function App() {
       screen === "shared" ? "Shared expenses" :
         screen === "guide" ? "User guide" :
           screen === "analyzer" ? "Your money companion" : "Admin overview";
+  const financeScreen = screen === "overview" || screen === "transactions" || screen === "shared";
 
   return (
     <div className="app-shell">
@@ -283,24 +377,28 @@ export default function App() {
         <div className="sidebar-separator" />
         <button className="add-income-link" onClick={() => setModal({ kind: "income" })}><span className="income-icon"><Plus size={16} /></span><span><strong>Add income</strong><small>Salary or side hustle</small></span></button>
         <div className="sidebar-tip"><div className="tip-icon"><Sparkles size={17} /></div><strong>A little goes a long way</strong><p>Small daily choices add up to big financial wins.</p></div>
-        <div className="profile"><div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div><div className="profile-copy"><strong>{user.email}</strong><span>{user.role === "admin" ? "Administrator" : "Personal space"}</span></div><button className="profile-signout" aria-label="Sign out" title="Sign out" onClick={() => void signOut()}><LogOut size={16} /></button></div>
+        <div className="profile">
+          <ProfileMenu user={user} onSignOut={() => void signOut()} compact />
+        </div>
       </aside>
       <main className="main-area">
         <header className="topbar">
           <div className="breadcrumb"><span>My finances</span><span className="crumb-slash">/</span><strong>{title}</strong></div>
           <div className="topbar-actions">
+            {refreshing && <span className="data-refresh-status" role="status"><LoaderCircle size={14} /> Updating</span>}
             {screen !== "admin" && <label className="month-picker"><span className="sr-only">Choose month</span><input aria-label="Choose month" type="month" value={month} onChange={(event) => setMonth(event.target.value)} /><span className="month-chevron">⌄</span></label>}
             <button className="icon-button help-button" aria-label="User guide" title="Open the user guide" onClick={() => navigate("guide")}><CircleHelp size={18} /></button>
-            <div className="avatar top-avatar">{user.email.slice(0, 1).toUpperCase()}</div>
+            <ProfileMenu user={user} onSignOut={() => void signOut()} />
           </div>
         </header>
         <div className="page-content">
           {error && <div className="error-banner" role="alert">{error}<button onClick={() => { setError(""); setRefreshKey((value) => value + 1); }}>Dismiss</button></div>}
           {notice && <div className="success-banner" role="status"><span>{notice}</span><div className="success-actions">{undoAvailable && <button onClick={() => void undoLatest()}>Undo</button>}{redoAvailable && <button onClick={() => void redoLatest()}>Redo</button>}<button onClick={() => setNotice("")}>Dismiss</button></div></div>}
           {screen === "admin" && user.role === "admin" && <AdminPage />}
-          {screen === "overview" && <Overview dashboard={dashboard} loading={loading} month={month} onExpense={() => setModal({ kind: "expense" })} onIncome={() => setModal({ kind: "income" })} onSeeAll={() => navigate("transactions")} onAnalyze={() => navigate("analyzer")} />}
-          {screen === "transactions" && <section className="subpage"><div className="page-heading-row"><div><p className="eyebrow">{new Date(`${month}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</p><h1>{title}<span className="title-period">.</span></h1><p className="page-subtitle">A clear view of where your money went.</p></div><button className="button button-dark" onClick={() => setModal({ kind: "expense" })}><Plus size={16} /> Add expense</button></div><EntryList entries={entries} loading={loading} payingLoanId={payingLoanId} onEdit={(entry) => setModal({ kind: "edit", entry })} onDelete={(entry) => setModal({ kind: "delete", entry })} onRepay={(loan) => setModal({ kind: "repayment", loan })} onMarkPaid={(loan) => void markPaid(loan)} /></section>}
-          {screen === "shared" && <SharedExpensesPage splits={splits} loading={loading} settlingMemberId={settlingMemberId} onCreate={() => setModal({ kind: "shared-expense" })} onSettleMember={(split, id, status) => void settleMember(split, id, status)} />}
+          {financeScreen && loading && <section className="finance-loading panel" role="status"><LoaderCircle size={21} /><strong>Preparing your finances</strong><span>Getting your latest figures and activity.</span></section>}
+          {!loading && screen === "overview" && <Overview dashboard={dashboard} loading={false} month={month} onExpense={() => setModal({ kind: "expense" })} onIncome={() => setModal({ kind: "income" })} onSeeAll={() => navigate("transactions")} onAnalyze={() => navigate("analyzer")} />}
+          {!loading && screen === "transactions" && <section className="subpage"><div className="page-heading-row"><div><p className="eyebrow">{new Date(`${month}-01T12:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}</p><h1>{title}<span className="title-period">.</span></h1><p className="page-subtitle">A clear view of where your money went.</p></div><button className="button button-dark" onClick={() => setModal({ kind: "expense" })}><Plus size={16} /> Add expense</button></div><EntryList entries={entries} loading={false} payingLoanId={payingLoanId} onEdit={(entry) => setModal({ kind: "edit", entry })} onDelete={(entry) => setModal({ kind: "delete", entry })} onRepay={(loan) => setModal({ kind: "repayment", loan })} onMarkPaid={(loan) => void markPaid(loan)} /></section>}
+          {!loading && screen === "shared" && <SharedExpensesPage splits={splits} loading={false} settlingMemberId={settlingMemberId} onCreate={() => setModal({ kind: "shared-expense" })} onSettleMember={(split, id, status) => void settleMember(split, id, status)} />}
           {screen === "analyzer" && <AnalyzerPage messages={messages} question={question} sending={sending} month={month} onQuestionChange={setQuestion} onSend={() => void sendQuestion()} onPrompt={(prompt) => void sendQuestion(prompt)} />}
           {screen === "guide" && <UserGuidePage isAdmin={user.role === "admin"} />}
         </div>

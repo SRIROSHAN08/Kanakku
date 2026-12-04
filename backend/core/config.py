@@ -25,6 +25,10 @@ FRONTEND_ORIGINS = [
 ]
 ADMIN_EMAIL = os.getenv("KANAKKU_ADMIN_EMAIL", "").strip().lower()
 ADMIN_PASSWORD = os.getenv("KANAKKU_ADMIN_PASSWORD", "")
+OAUTH_CLIENT_ID = os.getenv("OAUTH_CLIENT_ID", "").strip()
+OAUTH_CLIENT_SECRET = os.getenv("OAUTH_CLIENT_SECRET", "").strip()
+OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "").strip()
+OAUTH_FRONTEND_URL = os.getenv("OAUTH_FRONTEND_URL", "").strip().rstrip("/")
 AI_API_URL = os.getenv("AI_API_URL", "").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "").strip()

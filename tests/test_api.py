@@ -1,7 +1,11 @@
+import logging
 import os
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import patch
 
 _database_dir = tempfile.TemporaryDirectory(prefix="kanakku-tests-")
 os.environ["KANAKKU_DATABASE"] = str(Path(_database_dir.name) / "test.sqlite3")
@@ -9,6 +13,9 @@ os.environ["DATABASE_URL"] = ""
 os.environ["KANAKKU_JWT_SECRET"] = "kanakku-integration-test-secret-0123456789"
 os.environ["KANAKKU_ADMIN_EMAIL"] = "admin@example.com"
 os.environ["KANAKKU_ADMIN_PASSWORD"] = "test-admin-password-123"
+os.environ["OAUTH_CLIENT_ID"] = ""
+os.environ["OAUTH_CLIENT_SECRET"] = ""
+os.environ["OAUTH_REDIRECT_URI"] = ""
 for _provider_setting in ("AI_API_URL", "AI_API_KEY", "AI_MODEL"):
     os.environ[_provider_setting] = ""
 os.environ["AI_INPUT_COST_PER_1M"] = "0"
@@ -17,8 +24,43 @@ os.environ["AI_OUTPUT_COST_PER_1M"] = "0"
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.api import auth as auth_module
 from backend import main as main_module
 from backend.core import database as database_module
+
+
+class StubGoogleResponse:
+    def __init__(self, body: dict) -> None:
+        self.body = body
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return self.body
+
+
+class StubGoogleClient:
+    def __init__(self, email: str, subject: str, verified: bool = True) -> None:
+        self.email = email
+        self.subject = subject
+        self.verified = verified
+
+    def post(self, _url: str, data: dict, headers: dict) -> StubGoogleResponse:
+        self.assert_token_exchange(data, headers)
+        return StubGoogleResponse({"access_token": "test-access-token"})
+
+    def get(self, _url: str, headers: dict) -> StubGoogleResponse:
+        if headers.get("Authorization") != "Bearer test-access-token":
+            raise AssertionError("Expected the Google access token in the userinfo request")
+        return StubGoogleResponse(
+            {"sub": self.subject, "email": self.email, "email_verified": self.verified}
+        )
+
+    @staticmethod
+    def assert_token_exchange(data: dict, headers: dict) -> None:
+        if data.get("grant_type") != "authorization_code" or headers.get("Accept") != "application/json":
+            raise AssertionError("Unexpected Google token exchange parameters")
 
 
 class ApiIntegrationTests(unittest.TestCase):
@@ -91,6 +133,158 @@ class ApiIntegrationTests(unittest.TestCase):
         self.assertEqual(len(charlie.get("/api/entries").json()), 1)
         self.assertEqual(self.bob.get("/api/entries").json(), [])
         self.assertEqual(self.bob.get("/api/friends").json(), [])
+
+    def test_postgres_row_factory_accepts_statements_without_result_columns(self) -> None:
+        cursor = type("Cursor", (), {"description": None})()
+        make_row = database_module.compatibility_row_factory(cursor)
+        self.assertEqual(make_row([]), {})
+
+    def test_salary_income_category_accepts_income_entries(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "income@example.com", "password": "income-secure-password"},
+        )
+        response = user.post(
+            "/api/entries",
+            headers=self.csrf(user),
+            json={
+                "type": "income",
+                "amount": 50000,
+                "category": "Salary & income",
+                "note": "Monthly salary",
+                "date": "2026-12-03",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["type"], "income")
+        self.assertEqual(response.json()["category"], "Salary & income")
+        self.assertEqual(user.get("/api/dashboard?month=2026-12").json()["income"], 50000)
+
+        invalid_expense = user.post(
+            "/api/entries",
+            headers=self.csrf(user),
+            json={
+                "type": "expense",
+                "amount": 20,
+                "category": "Salary & income",
+                "note": "",
+                "date": "2026-12-03",
+            },
+        )
+        self.assertEqual(invalid_expense.status_code, 422)
+
+    def test_google_sign_in_creates_and_links_verified_accounts(self) -> None:
+        with (
+            patch.object(auth_module, "OAUTH_CLIENT_ID", "test-google-client"),
+            patch.object(auth_module, "OAUTH_CLIENT_SECRET", "test-google-secret"),
+            patch.object(auth_module, "OAUTH_REDIRECT_URI", ""),
+            patch.object(auth_module, "OAUTH_FRONTEND_URL", ""),
+            patch.object(auth_module, "FRONTEND_ORIGINS", ["http://testserver"]),
+        ):
+            client = TestClient(app, follow_redirects=False)
+            self.assertEqual(client.get("/api/auth/providers").json(), {"google": True})
+
+            def finish_google_sign_in(email: str, subject: str) -> None:
+                started = client.get(
+                    "/api/auth/google/start",
+                    headers={"referer": "http://testserver/"},
+                    follow_redirects=False,
+                )
+                self.assertEqual(started.status_code, 302)
+                query = parse_qs(urlparse(started.headers["location"]).query)
+                state = query["state"][0]
+                self.assertEqual(query["client_id"], ["test-google-client"])
+                self.assertEqual(query["redirect_uri"], ["http://testserver/api/auth/google/callback"])
+                with patch.object(
+                    auth_module.httpx,
+                    "Client",
+                    return_value=nullcontext(StubGoogleClient(email, subject)),
+                ):
+                    callback = client.get(
+                        "/api/auth/google/callback",
+                        params={"code": "test-code", "state": state},
+                        follow_redirects=False,
+                    )
+                self.assertEqual(callback.status_code, 303)
+                self.assertEqual(callback.headers["location"], "http://testserver/")
+                self.assertEqual(client.get("/api/auth/me").status_code, 200)
+
+            finish_google_sign_in("alice@example.com", "google-sub-alice")
+            finish_google_sign_in("google-user@example.com", "google-sub-new-user")
+            with database_module.connect() as connection:
+                linked = connection.execute(
+                    "SELECT google_sub FROM users WHERE email = ?",
+                    ("alice@example.com",),
+                ).fetchone()
+                created = connection.execute(
+                    "SELECT google_sub, role FROM users WHERE email = ?",
+                    ("google-user@example.com",),
+                ).fetchone()
+            self.assertEqual(linked["google_sub"], "google-sub-alice")
+            self.assertEqual(created["google_sub"], "google-sub-new-user")
+            self.assertEqual(created["role"], "user")
+
+    def test_google_sign_in_rejects_invalid_oauth_state(self) -> None:
+        with (
+            patch.object(auth_module, "OAUTH_CLIENT_ID", "test-google-client"),
+            patch.object(auth_module, "OAUTH_CLIENT_SECRET", "test-google-secret"),
+            patch.object(auth_module, "OAUTH_FRONTEND_URL", ""),
+            patch.object(auth_module, "FRONTEND_ORIGINS", ["http://testserver"]),
+        ):
+            client = TestClient(app, follow_redirects=False)
+            response = client.get(
+                "/api/auth/google/callback",
+                params={"code": "test-code", "state": "forged-state"},
+                follow_redirects=False,
+            )
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "http://testserver/?auth_error=google_failed")
+
+    def test_google_sign_in_rejects_unverified_email(self) -> None:
+        with (
+            patch.object(auth_module, "OAUTH_CLIENT_ID", "test-google-client"),
+            patch.object(auth_module, "OAUTH_CLIENT_SECRET", "test-google-secret"),
+            patch.object(auth_module, "OAUTH_FRONTEND_URL", ""),
+            patch.object(auth_module, "FRONTEND_ORIGINS", ["http://testserver"]),
+        ):
+            client = TestClient(app, follow_redirects=False)
+            started = client.get(
+                "/api/auth/google/start",
+                headers={"referer": "http://testserver/"},
+                follow_redirects=False,
+            )
+            state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+            with patch.object(
+                auth_module.httpx,
+                "Client",
+                return_value=nullcontext(
+                    StubGoogleClient("unverified@example.com", "google-sub-unverified", False)
+                ),
+            ):
+                response = client.get(
+                    "/api/auth/google/callback",
+                    params={"code": "test-code", "state": state},
+                    follow_redirects=False,
+                )
+            self.assertEqual(response.headers["location"], "http://testserver/?auth_error=google_failed")
+            self.assertEqual(client.get("/api/auth/me").status_code, 401)
+
+    def test_oauth_access_log_filter_redacts_callback_query(self) -> None:
+        from backend.core.logging_config import OAuthAccessLogFilter
+
+        record = logging.LogRecord(
+            "uvicorn.access",
+            logging.INFO,
+            __file__,
+            1,
+            '%s - "%s %s HTTP/%s" %d',
+            ("127.0.0.1", "GET", "/api/auth/google/callback?code=secret&state=secret", "1.1", 303),
+            None,
+        )
+        self.assertTrue(OAuthAccessLogFilter().filter(record))
+        self.assertNotIn("secret", record.getMessage())
+        self.assertIn("[query redacted]", record.getMessage())
 
     def test_csrf_is_required_for_authenticated_financial_changes(self) -> None:
         response = self.admin.post(

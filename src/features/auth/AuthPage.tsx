@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { ArrowRight, LockKeyhole, Sparkles } from "lucide-react";
 import { ApiError, apiRequest } from "../../shared/api/client";
 import { User } from "../../shared/types";
@@ -11,6 +11,23 @@ export default function AuthPage({ onAuthenticated }: Props) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ google: boolean }>("/api/auth/providers")
+      .then((providers) => {
+        if (active) setGoogleEnabled(providers.google);
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load sign-in options.");
+      });
+    const authError = new URLSearchParams(window.location.search).get("auth_error");
+    if (authError === "google_cancelled") setError("Google sign-in was cancelled.");
+    if (authError === "google_failed") setError("Google sign-in could not be completed. Please try again.");
+    if (authError) window.history.replaceState(null, "", window.location.pathname);
+    return () => { active = false; };
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -50,6 +67,19 @@ export default function AuthPage({ onAuthenticated }: Props) {
           <p className="eyebrow">{mode === "login" ? "WELCOME BACK" : "A FRESH START"}</p>
           <h2>{mode === "login" ? "Sign in to your space." : "Create your account."}</h2>
           <p className="auth-subtitle">{mode === "login" ? "Your finances are right where you left them." : "Your personal money space, ready when you are."}</p>
+          {googleEnabled && (
+            <>
+              <button
+                type="button"
+                className="button button-light auth-google"
+                onClick={() => window.location.assign("/api/auth/google/start")}
+              >
+                <span className="auth-google-mark" aria-hidden="true">G</span>
+                Continue with Google
+              </button>
+              <div className="auth-divider"><span>or continue with email</span></div>
+            </>
+          )}
           <form onSubmit={submit} className="auth-form">
             <label className="form-label">Email address
               <input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" required />

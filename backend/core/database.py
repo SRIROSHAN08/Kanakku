@@ -46,6 +46,8 @@ class CompatibilityRow(dict):
 
 
 def compatibility_row_factory(cursor):
+    if cursor.description is None:
+        return lambda _values: CompatibilityRow()
     column_names = [column.name for column in cursor.description]
     return lambda values: CompatibilityRow(zip(column_names, values))
 
@@ -114,12 +116,18 @@ def initialize_database() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
+                google_sub TEXT,
                 role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             )
             """
         )
+        user_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "google_sub" not in user_columns:
+            connection.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS entries (
@@ -226,6 +234,9 @@ def initialize_database() -> None:
             """
         )
         connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_user_date ON entries(user_id, entry_date)")
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL"
+        )
         connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_related ON entries(user_id, related_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_audit_user_date ON audit_events(user_id, created_at)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_audit_date ON audit_events(created_at)")
@@ -240,11 +251,14 @@ def initialize_postgres_database() -> None:
             id BIGSERIAL PRIMARY KEY,
             email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
+            google_sub TEXT,
             role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
         )
         """,
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL",
         """
         CREATE TABLE IF NOT EXISTS entries (
             id BIGSERIAL PRIMARY KEY,

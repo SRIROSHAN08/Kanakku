@@ -183,8 +183,10 @@ def create_entry(
 ) -> dict:
     if payload.category not in ALLOWED_CATEGORIES or payload.category == "Shared expenses":
         raise HTTPException(status_code=422, detail="Choose a valid transaction category")
-    if payload.category in {"Friends paid", "Salary & income"} and payload.type != "expense":
+    if payload.category == "Friends paid" and payload.type != "expense":
         raise HTTPException(status_code=422, detail="Friends paid must be recorded as an expense")
+    if payload.category == "Salary & income" and payload.type != "income":
+        raise HTTPException(status_code=422, detail="Salary & income must be recorded as income")
     if payload.category == "Friends paid" and not payload.friend_name:
         raise HTTPException(status_code=422, detail="Add the friend's name for this expense")
     if payload.category != "Friends paid" and payload.friend_name:
