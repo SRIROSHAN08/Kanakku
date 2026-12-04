@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 import time
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.api.admin import router as admin_router
 from backend.api.analyzer import router as analyzer_router
@@ -151,3 +154,16 @@ app.include_router(shared_expenses_router)
 app.include_router(analyzer_router)
 app.include_router(telemetry_router)
 app.include_router(admin_router)
+
+FRONTEND_DIST = Path(__file__).resolve().parents[1] / "dist"
+FRONTEND_INDEX = FRONTEND_DIST / "index.html"
+
+if (FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="frontend-assets")
+
+
+@app.get("/", include_in_schema=False)
+def frontend() -> FileResponse:
+    if not FRONTEND_INDEX.is_file():
+        raise HTTPException(status_code=404, detail="Frontend build is not available")
+    return FileResponse(FRONTEND_INDEX)

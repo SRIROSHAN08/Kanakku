@@ -40,6 +40,10 @@ src/
 
 The SQLite database defaults to `backend\data\kanakku.sqlite3` and is created on first launch. Existing single-user entries with no owner are assigned to the first bootstrap administrator during startup. Back up the database before deploying schema changes.
 
+## Render deployment
+
+Deploy the repository root as a Python web service so the FastAPI backend can serve both the API and the built React app from one origin. Set the build command to `npm ci && npm run build && python -m pip install -r backend/requirements.txt`, the start command to `python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, and the health check path to `/api/health`. The build creates `dist/`; the backend serves its homepage and assets. Configure production secrets and use PostgreSQL for persistent data; Render's free web-service filesystem is ephemeral.
+
 ## Neon PostgreSQL setup
 
 The backend supports Neon PostgreSQL through `DATABASE_URL`. In the Neon Console, open your project and select **Connect** to copy the PostgreSQL connection string. Keep it private; do not put it in source control or paste it into chat. Put it in the backend `.env` file:
