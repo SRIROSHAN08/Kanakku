@@ -10,12 +10,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.admin import router as admin_router
+from backend.api.announcements import router as announcements_router
 from backend.api.analyzer import router as analyzer_router
 from backend.api.auth import router as auth_router
 from backend.api.entries import router as entries_router
 from backend.api.history import router as history_router
 from backend.api.shared_expenses import router as shared_expenses_router
 from backend.api.telemetry import router as telemetry_router
+from backend.api.trips import router as trips_router
 from backend.core.config import (
     ADMIN_EMAIL,
     ADMIN_PASSWORD,
@@ -148,9 +150,11 @@ def health() -> dict:
 
 
 app.include_router(auth_router)
+app.include_router(announcements_router)
 app.include_router(entries_router)
 app.include_router(history_router)
 app.include_router(shared_expenses_router)
+app.include_router(trips_router)
 app.include_router(analyzer_router)
 app.include_router(telemetry_router)
 app.include_router(admin_router)

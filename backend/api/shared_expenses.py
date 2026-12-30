@@ -17,6 +17,7 @@ class SharedExpenseCreate(BaseModel):
     category: str = Field(default="Food & drink", min_length=1, max_length=60)
     note: str = Field(default="", max_length=300)
     date: date
+    include_in_active_trip: bool = True
 
 
 class MemberSettlement(BaseModel):
@@ -85,12 +86,17 @@ def create_shared_expense(
     member_shares = split_with_owner_remainder(payload.amount, payload.member_count)
     with connection:
         connection.execute("BEGIN IMMEDIATE")
+        active_trip = connection.execute(
+            "SELECT id FROM trips WHERE user_id = ? AND status = 'active' LIMIT 1",
+            (user["id"],),
+        ).fetchone() if payload.include_in_active_trip else None
+        trip_id = active_trip["id"] if active_trip else None
         cursor = connection.execute(
             """
-            INSERT INTO entries (type, amount, category, note, entry_date, user_id)
-            VALUES ('expense', ?, 'Shared expenses', ?, ?, ?) RETURNING id
+            INSERT INTO entries (type, amount, category, note, entry_date, user_id, trip_id)
+            VALUES ('expense', ?, 'Shared expenses', ?, ?, ?, ?) RETURNING id
             """,
-            (payload.amount, payload.note.strip(), payload.date.isoformat(), user["id"]),
+            (payload.amount, payload.note.strip(), payload.date.isoformat(), user["id"], trip_id),
         )
         entry_id = cursor.fetchone()["id"]
         split_cursor = connection.execute(

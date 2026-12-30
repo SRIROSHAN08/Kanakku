@@ -11,7 +11,9 @@ EXPENSE_CATEGORIES = frozenset({
     "Health", "Gym", "Education", "Personal care", "Subscriptions", "Entertainment",
     "Travel", "Gifts & donations", "Other",
 })
-ALLOWED_CATEGORIES = EXPENSE_CATEGORIES | {"Shared expenses", "Friends paid", "Salary & income"}
+ALLOWED_CATEGORIES = EXPENSE_CATEGORIES | {
+    "Borrowed money", "Loan repayment", "Other income", "Shared expenses", "Friends paid", "Salary & income",
+}
 
 
 def month_bounds(month: str) -> tuple[str, str]:
@@ -45,6 +47,25 @@ def loan_balances(connection: sqlite3.Connection, user_id: int) -> list[dict]:
             AND r.user_id = e.user_id AND r.is_voided = 0
         WHERE e.user_id = ? AND e.is_voided = 0
             AND e.type = 'expense' AND e.category = 'Friends paid'
+        GROUP BY e.id
+        ORDER BY e.entry_date DESC, e.id DESC
+        """,
+        (user_id,),
+    ).fetchall()
+    return [serialize_entry(row, row["repaid"]) for row in rows]
+
+
+def borrowed_balances(connection: sqlite3.Connection, user_id: int) -> list[dict]:
+    rows = connection.execute(
+        """
+        SELECT e.*, COALESCE(SUM(r.amount), 0) AS repaid
+        FROM entries e
+        LEFT JOIN entries r
+            ON r.related_id = e.id AND r.type = 'expense'
+            AND r.category = 'Loan repayment'
+            AND r.user_id = e.user_id AND r.is_voided = 0
+        WHERE e.user_id = ? AND e.is_voided = 0
+            AND e.type = 'income' AND e.category = 'Borrowed money'
         GROUP BY e.id
         ORDER BY e.entry_date DESC, e.id DESC
         """,

@@ -1,4 +1,4 @@
-import { Dashboard, Entry, SharedExpense } from "./types";
+import { Dashboard, Entry, SharedExpense, Trip } from "./types";
 
 type FinanceCache = {
   userId: number;
@@ -6,9 +6,12 @@ type FinanceCache = {
   dashboard: Dashboard;
   entries: Entry[];
   splits: SharedExpense[];
+  borrowings: Entry[];
+  trips: Trip[];
 };
 
-const CACHE_PREFIX = "kanakku:finance:v1:";
+const CACHE_PREFIX = "kanakku:finance:v2:";
+const LEGACY_CACHE_PREFIX = "kanakku:finance:v1:";
 
 function cacheKey(userId: number, month: string) {
   return `${CACHE_PREFIX}${userId}:${month}`;
@@ -21,7 +24,9 @@ function isFinanceCache(value: unknown, userId: number, month: string): value is
     && cache.month === month
     && Boolean(cache.dashboard && typeof cache.dashboard === "object")
     && Array.isArray(cache.entries)
-    && Array.isArray(cache.splits);
+    && Array.isArray(cache.splits)
+    && Array.isArray(cache.borrowings)
+    && Array.isArray(cache.trips);
 }
 
 export function readFinanceCache(userId: number, month: string): FinanceCache | null {
@@ -46,10 +51,12 @@ export function writeFinanceCache(cache: FinanceCache) {
 
 export function clearFinanceCache(userId?: number) {
   try {
-    const userPrefix = userId === undefined ? CACHE_PREFIX : `${CACHE_PREFIX}${userId}:`;
+    const prefixes = userId === undefined
+      ? [CACHE_PREFIX, LEGACY_CACHE_PREFIX]
+      : [`${CACHE_PREFIX}${userId}:`, `${LEGACY_CACHE_PREFIX}${userId}:`];
     for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
       const key = sessionStorage.key(index);
-      if (key?.startsWith(userPrefix)) sessionStorage.removeItem(key);
+      if (key && prefixes.some((prefix) => key.startsWith(prefix))) sessionStorage.removeItem(key);
     }
   } catch (error) {
     console.warn("Could not clear the local finance cache.", error);

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.api.dependencies import current_user_with_csrf, get_connection, get_current_user
 from backend.core.database import record_event
 from backend.services.finance import (
-    ALLOWED_CATEGORIES, loan_balances, month_bounds, record_action, serialize_entry,
+    ALLOWED_CATEGORIES, borrowed_balances, loan_balances, month_bounds, record_action, serialize_entry,
 )
 
 router = APIRouter(prefix="/api", tags=["finances"])
@@ -21,6 +21,7 @@ class EntryCreate(BaseModel):
     note: str = Field(default="", max_length=300)
     date: DateType
     friend_name: str | None = Field(default=None, max_length=80)
+    include_in_active_trip: bool = True
 
     @field_validator("category")
     @classmethod
@@ -40,6 +41,21 @@ class RepaymentCreate(BaseModel):
     amount: float = Field(gt=0, le=100_000_000)
     date: DateType
     note: str = Field(default="", max_length=300)
+
+
+class BorrowingCreate(BaseModel):
+    amount: float = Field(gt=0, le=100_000_000)
+    lender_name: str = Field(min_length=1, max_length=80)
+    date: DateType
+    note: str = Field(default="", max_length=300)
+
+    @field_validator("lender_name")
+    @classmethod
+    def clean_lender_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Lender name cannot be blank")
+        return cleaned
 
 
 class EntryUpdate(BaseModel):
@@ -80,6 +96,11 @@ def dashboard(
         (user["id"], start, end),
     ).fetchall()
     income = sum(row["amount"] for row in rows if row["type"] == "income")
+    borrowed = sum(
+        row["amount"] for row in rows
+        if row["type"] == "income" and row["category"] == "Borrowed money"
+    )
+    income -= borrowed
     gross_expenses = sum(row["amount"] for row in rows if row["type"] == "expense")
     reimbursements = sum(row["amount"] for row in rows if row["type"] == "reimbursement")
     categories: dict[str, float] = {}
@@ -106,6 +127,7 @@ def dashboard(
             categories[category] = categories.get(category, 0) - row["amount"]
 
     loans = loan_balances(connection, user["id"])
+    borrowings = borrowed_balances(connection, user["id"])
     loan_by_id = {loan["id"]: loan for loan in loans}
     recent = [entry_payload(connection, row, loan_by_id.get(row["id"], {}).get("repaid", 0)) for row in rows[:8]]
     from backend.api.shared_expenses import list_shared_expenses
@@ -119,7 +141,13 @@ def dashboard(
         "gross_expenses": round(gross_expenses, 2),
         "reimbursements": round(reimbursements, 2),
         "expenses": round(max(0, gross_expenses - reimbursements), 2),
-        "remaining": round(income - gross_expenses + reimbursements, 2),
+        "remaining": round(income - gross_expenses + reimbursements + borrowed, 2),
+        "borrowed": round(borrowed, 2),
+        "loan_repayments": round(sum(
+            row["amount"] for row in rows
+            if row["type"] == "expense" and row["category"] == "Loan repayment"
+        ), 2),
+        "borrowed_outstanding": round(sum(loan["outstanding"] for loan in borrowings), 2),
         "friends_owe": round(sum(loan["outstanding"] for loan in loans) + split_outstanding, 2),
         "open_loans": sum(loan["outstanding"] > 0 for loan in loans) + split_open,
         "categories": [
@@ -164,6 +192,89 @@ def friends(
     return [loan for loan in loan_balances(connection, user["id"]) if loan["outstanding"] > 0]
 
 
+@router.get("/borrowings")
+def list_borrowings(
+    user: dict = Depends(get_current_user),
+    connection: sqlite3.Connection = Depends(get_connection),
+) -> list[dict]:
+    return borrowed_balances(connection, user["id"])
+
+
+@router.post("/borrowings", status_code=status.HTTP_201_CREATED)
+def create_borrowing(
+    payload: BorrowingCreate,
+    user: dict = Depends(current_user_with_csrf),
+    connection: sqlite3.Connection = Depends(get_connection),
+) -> dict:
+    with connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO entries (type, amount, category, note, entry_date, friend_name, user_id)
+            VALUES ('income', ?, 'Borrowed money', ?, ?, ?, ?) RETURNING id
+            """,
+            (
+                payload.amount, payload.note.strip(), payload.date.isoformat(),
+                payload.lender_name, user["id"],
+            ),
+        )
+        entry_id = cursor.fetchone()["id"]
+        record_action(connection, user["id"], entry_id, "borrowing_created")
+        row = connection.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    return serialize_entry(row)
+
+
+@router.post("/borrowings/{entry_id}/repayments", status_code=status.HTTP_201_CREATED)
+def repay_borrowing(
+    entry_id: int,
+    payload: RepaymentCreate,
+    user: dict = Depends(current_user_with_csrf),
+    connection: sqlite3.Connection = Depends(get_connection),
+) -> dict:
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        borrowing = connection.execute(
+            """
+            SELECT * FROM entries WHERE id = ? AND user_id = ? AND is_voided = 0
+                AND type = 'income' AND category = 'Borrowed money'
+            """,
+            (entry_id, user["id"]),
+        ).fetchone()
+        if not borrowing:
+            raise HTTPException(status_code=404, detail="Borrowed money record not found")
+        repaid = connection.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0) FROM entries
+            WHERE related_id = ? AND user_id = ? AND type = 'expense'
+                AND category = 'Loan repayment' AND is_voided = 0
+            """,
+            (entry_id, user["id"]),
+        ).fetchone()[0]
+        outstanding = round(borrowing["amount"] - repaid, 2)
+        if payload.amount > outstanding + 0.001:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Repayment exceeds the outstanding balance of {outstanding:.2f}",
+            )
+        cursor = connection.execute(
+            """
+            INSERT INTO entries (type, amount, category, note, entry_date, friend_name, related_id, user_id)
+            VALUES ('expense', ?, 'Loan repayment', ?, ?, ?, ?, ?) RETURNING id
+            """,
+            (
+                payload.amount,
+                payload.note.strip() or f"Repayment to {borrowing['friend_name']}",
+                payload.date.isoformat(),
+                borrowing["friend_name"],
+                entry_id,
+                user["id"],
+            ),
+        )
+        repayment_id = cursor.fetchone()["id"]
+        record_action(connection, user["id"], repayment_id, "loan_repayment_recorded")
+        repayment = connection.execute("SELECT * FROM entries WHERE id = ?", (repayment_id,)).fetchone()
+    return serialize_entry(repayment)
+
+
 @router.get("/legacy-shared-expenses")
 def legacy_shared_expenses(
     user: dict = Depends(get_current_user),
@@ -181,25 +292,35 @@ def create_entry(
     user: dict = Depends(current_user_with_csrf),
     connection: sqlite3.Connection = Depends(get_connection),
 ) -> dict:
+    if payload.category in {"Borrowed money", "Loan repayment"}:
+        raise HTTPException(status_code=422, detail="Use the Borrowed money section to record a loan")
     if payload.category not in ALLOWED_CATEGORIES or payload.category == "Shared expenses":
         raise HTTPException(status_code=422, detail="Choose a valid transaction category")
     if payload.category == "Friends paid" and payload.type != "expense":
         raise HTTPException(status_code=422, detail="Friends paid must be recorded as an expense")
     if payload.category == "Salary & income" and payload.type != "income":
         raise HTTPException(status_code=422, detail="Salary & income must be recorded as income")
+    if payload.category == "Other income" and payload.type != "income":
+        raise HTTPException(status_code=422, detail="Other income must be recorded as income")
     if payload.category == "Friends paid" and not payload.friend_name:
         raise HTTPException(status_code=422, detail="Add the friend's name for this expense")
     if payload.category != "Friends paid" and payload.friend_name:
         raise HTTPException(status_code=422, detail="Friend name is only used for Friends paid expenses")
     with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        active_trip = connection.execute(
+            "SELECT id FROM trips WHERE user_id = ? AND status = 'active' LIMIT 1",
+            (user["id"],),
+        ).fetchone() if payload.type == "expense" and payload.include_in_active_trip else None
+        trip_id = active_trip["id"] if active_trip else None
         cursor = connection.execute(
             """
-            INSERT INTO entries (type, amount, category, note, entry_date, friend_name, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+            INSERT INTO entries (type, amount, category, note, entry_date, friend_name, user_id, trip_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
             """,
             (
                 payload.type, payload.amount, payload.category, payload.note.strip(),
-                payload.date.isoformat(), payload.friend_name, user["id"],
+                payload.date.isoformat(), payload.friend_name, user["id"], trip_id,
             ),
         )
         entry_id = cursor.fetchone()["id"]
@@ -223,7 +344,9 @@ def update_entry(
         changes["category"] = changes["category"].strip()
         if changes["category"] not in ALLOWED_CATEGORIES:
             raise HTTPException(status_code=422, detail="Choose a valid transaction category")
-        if changes["category"] in {"Shared expenses", "Friends paid", "Salary & income"}:
+        if changes["category"] in {
+            "Borrowed money", "Loan repayment", "Other income", "Shared expenses", "Friends paid", "Salary & income",
+        }:
             raise HTTPException(status_code=422, detail="Choose a regular expense category")
     if "note" in changes:
         changes["note"] = changes["note"].strip()
@@ -238,6 +361,8 @@ def update_entry(
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Expense not found")
+        if row["category"] == "Loan repayment":
+            raise HTTPException(status_code=409, detail="Undo this loan repayment to correct it")
         split = connection.execute(
             "SELECT * FROM shared_expenses WHERE entry_id = ? AND user_id = ? AND is_voided = 0",
             (entry_id, user["id"]),
@@ -343,6 +468,8 @@ def delete_entry(
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Expense not found")
+        if row["category"] == "Loan repayment":
+            raise HTTPException(status_code=409, detail="Undo this loan repayment instead of deleting it")
         split = connection.execute(
             "SELECT id FROM shared_expenses WHERE entry_id = ? AND user_id = ? AND is_voided = 0",
             (entry_id, user["id"]),

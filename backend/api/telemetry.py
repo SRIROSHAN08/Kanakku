@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/events", tags=["activity"])
 
 class ClientEvent(BaseModel):
     event_type: Literal["page_view"]
-    screen: Literal["overview", "transactions", "friends", "shared", "analyzer", "guide", "admin"]
+    screen: Literal["overview", "transactions", "friends", "shared", "borrowed", "trips", "analyzer", "guide", "admin"]
 
 
 @router.post("", status_code=202)

@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+node_modules
+dist
+backend/data
+__pycache__
+*.py[cod]
+.venv
+venv
+tests

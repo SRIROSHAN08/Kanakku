@@ -1,9 +1,9 @@
-import { ArrowDownLeft, ArrowUpRight, Bot, Heart, Pencil, ShieldCheck, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Bot, HandCoins, Heart, Map, Pencil, ShieldCheck, Wallet } from "lucide-react";
 
 const steps = [
   {
     number: "01", title: "Add what comes in",
-    body: "Choose Add income to record salary or other income. Your overview shows what remains after expenses and repayments.",
+    body: "Choose Add income and select Salary or Other income. Enter the actual date salary was credited; the analyzer uses it to track spending cycles. Other income does not reset that cycle.",
     icon: <ArrowDownLeft size={17} />,
   },
   {
@@ -27,8 +27,18 @@ const steps = [
     icon: <Pencil size={17} />,
   },
   {
-    number: "06", title: "Ask your analyzer",
-    body: "Ask about monthly spending, categories, or pending shared amounts. Configure an OpenAI-compatible provider in the server .env to enable external AI; otherwise, the local analyzer is used.",
+    number: "06", title: "Track money you borrow",
+    body: "Use Borrowed money to record who lent you money and how much came in. This is not counted as earned income. Record partial or full repayments there; each repayment reduces your available balance and the amount you still owe.",
+    icon: <HandCoins size={17} />,
+  },
+  {
+    number: "07", title: "Track a trip",
+    body: "Start a trip with a title and optional budget. New expenses and shared bills are added to it by default; uncheck the trip option for unrelated spending. Trip costs still count in your normal balance. Finish a trip to archive it, or reopen it later.",
+    icon: <Map size={17} />,
+  },
+  {
+    number: "08", title: "Ask your analyzer",
+    body: "Ask about monthly spending, categories, pending shared amounts, or spending since your last salary. Salary-cycle trends use each recorded salary date and compare daily spending pace with the previous cycle. Configure an OpenAI-compatible provider in the server .env to enable external AI; otherwise, the local analyzer is used.",
     icon: <Bot size={17} />,
   },
 ];

@@ -5,7 +5,7 @@ import {
   Wallet, X,
 } from "lucide-react";
 import { categories, formatDate, formatMoney, monthLabel, today } from "../../shared/format";
-import { ChatMessage, Dashboard, Entry, ModalState } from "../../shared/types";
+import { ChatMessage, Dashboard, Entry, ModalState, Trip } from "../../shared/types";
 
 function categoryIcon(category: string) {
   if (category === "Food & drink") return <Coffee size={18} />;
@@ -132,9 +132,12 @@ function EntryRow({ entry, onEdit, onDelete, onRepay, onMarkPaid, payingLoanId }
   payingLoanId?: number | null;
 }) {
   const isCredit = entry.type === "income" || entry.type === "reimbursement";
-  const title = entry.type === "income" ? (entry.note || "Income") :
+  const isBorrowedCredit = entry.type === "income" && entry.category === "Borrowed money";
+  const title = isBorrowedCredit ? (entry.note || `Borrowed from ${entry.friend_name}`) :
+    entry.type === "income" ? (entry.note || "Income") :
     entry.type === "reimbursement" ? (entry.note || `Repayment from ${entry.friend_name}`) : entry.note || entry.category;
-  const sub = entry.type === "income" ? entry.category :
+  const sub = isBorrowedCredit ? `Borrowed from ${entry.friend_name}` :
+    entry.type === "income" ? entry.category :
     entry.type === "reimbursement" ? (entry.category === "Shared expenses" ? "Shared expenses" : `Friends paid · ${entry.friend_name ?? ""}`) :
       entry.category === "Friends paid" ? `${entry.friend_name} · ${entry.category}` : entry.category;
   return (
@@ -153,7 +156,7 @@ function EntryRow({ entry, onEdit, onDelete, onRepay, onMarkPaid, payingLoanId }
       {entry.type === "expense" && entry.category === "Friends paid" && entry.outstanding === 0 && (
         <span className="friend-paid-status">Paid back</span>
       )}
-      {entry.type === "expense" && onEdit && onDelete && <span className="entry-actions"><button aria-label={`Edit ${title}`} title="Edit expense" onClick={() => onEdit(entry)}><Pencil size={14} /></button><button aria-label={`Delete ${title}`} title="Delete expense" onClick={() => onDelete(entry)}><Trash2 size={14} /></button></span>}
+      {entry.type === "expense" && entry.category !== "Loan repayment" && onEdit && onDelete && <span className="entry-actions"><button aria-label={`Edit ${title}`} title="Edit expense" onClick={() => onEdit(entry)}><Pencil size={14} /></button><button aria-label={`Delete ${title}`} title="Delete expense" onClick={() => onDelete(entry)}><Trash2 size={14} /></button></span>}
     </div>
   );
 }
@@ -191,7 +194,7 @@ export function AnalyzerPage({ messages, question, sending, month, onQuestionCha
         <div className="analyzer-main panel">
           <div className="chat-header"><div className="chat-avatar"><Sparkles size={18} /></div><div><strong>Kanakku analyzer</strong><span><i /> Ready to help</span></div><span className="chat-header-note">YOUR PRIVATE MONEY SPACE</span></div>
           <div className="chat-messages">{messages.map((message, index) => <div className={`message-row ${message.role}`} key={`${index}-${message.text.slice(0, 10)}`}>{message.role === "assistant" && <div className="message-avatar"><Bot size={16} /></div>}<div className="message-bubble">{message.text}</div></div>)}{sending && <div className="message-row assistant"><div className="message-avatar"><Bot size={16} /></div><div className="message-bubble typing"><i /><i /><i /></div></div>}</div>
-          <div className="suggested-prompts"><span>TRY ASKING</span>{["Where is most of my money going?", "What is still owed from shared expenses?"].map((prompt) => <button key={prompt} onClick={() => onPrompt(prompt)}>{prompt}<ArrowRight size={13} /></button>)}</div>
+          <div className="suggested-prompts"><span>TRY ASKING</span>{["How am I spending since my last salary?", "Where is most of my money going?", "What is still owed from shared expenses?"].map((prompt) => <button key={prompt} onClick={() => onPrompt(prompt)}>{prompt}<ArrowRight size={13} /></button>)}</div>
           <form className="chat-input-row" onSubmit={(event) => { event.preventDefault(); onSend(); }}><input aria-label="Ask about your money" placeholder="Ask anything about your money…" value={question} onChange={(event) => onQuestionChange(event.target.value)} /><button type="submit" aria-label="Send message" disabled={!question.trim() || sending}><Send size={17} /></button></form>
           <p className="chat-disclaimer"><span className="privacy-dot" /> Your answers are based on your saved transactions and stay in your account.</p>
         </div>
@@ -201,43 +204,55 @@ export function AnalyzerPage({ messages, question, sending, month, onQuestionCha
   );
 }
 
-export function EntryModal({ modal, onClose, onSubmit }: {
-  modal: Exclude<ModalState, null>; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+export function EntryModal({ modal, activeTrip, onClose, onSubmit }: {
+  modal: Exclude<ModalState, null>; activeTrip: Trip | null;
+  onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const isIncome = modal.kind === "income";
   const isRepayment = modal.kind === "repayment";
   const isEdit = modal.kind === "edit";
   const isDelete = modal.kind === "delete";
   const isSharedCreate = modal.kind === "shared-expense";
+  const isBorrow = modal.kind === "borrow";
+  const isLoanRepayment = modal.kind === "loan-repayment";
   const [category, setCategory] = useState(
     isEdit ? modal.entry.category : isRepayment ? "Friends paid" : isIncome ? "Salary & income" : "Food & drink",
   );
   const [amount, setAmount] = useState(
-    isEdit ? String(modal.entry.amount) : isRepayment ? String(modal.loan.outstanding) : "",
+    isEdit ? String(modal.entry.amount) :
+      isRepayment || isLoanRepayment ? String(modal.loan.outstanding) : "",
   );
-  const needsFriend = !isIncome && !isRepayment && !isEdit && !isDelete && !isSharedCreate && category === "Friends paid";
-  const heading = isDelete ? "Delete this expense" : isEdit ? "Edit expense" : isSharedCreate ? "Create a split" : isRepayment ? "Record a repayment" : isIncome ? "Add income" : "Add an expense";
-  const helper = isRepayment ? `From ${modal.loan.friend_name} · ${formatMoney(modal.loan.outstanding)} still outstanding` :
+  const needsFriend = !isIncome && !isBorrow && !isRepayment && !isLoanRepayment && !isEdit && !isDelete && !isSharedCreate && category === "Friends paid";
+  const heading = isDelete ? "Delete this expense" : isEdit ? "Edit expense" : isSharedCreate ? "Create a split" :
+    isLoanRepayment ? "Record a loan repayment" : isRepayment ? "Record a repayment" :
+      isBorrow ? "Record borrowed money" : isIncome ? "Add income" : "Add an expense";
+  const helper = isLoanRepayment ? `To ${modal.loan.friend_name} · ${formatMoney(modal.loan.outstanding)} still to return` :
+    isRepayment ? `From ${modal.loan.friend_name} · ${formatMoney(modal.loan.outstanding)} still outstanding` :
     isDelete ? `This will remove “${modal.entry.note || modal.entry.category}” from your active records. You can undo this change.` :
       isEdit ? "Update the details for this expense." :
         isSharedCreate ? "Split a bill evenly across everyone, including you." :
-          isIncome ? "A little more clarity on what comes in." : "Every little thing adds up. Keep track of it here.";
+          isBorrow ? "Record money received that you’ll need to return. It is not counted as earned income." :
+            isIncome ? "A little more clarity on what comes in." : "Every little thing adds up. Keep track of it here.";
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="entry-modal" role="dialog" aria-modal="true" aria-labelledby="modal-heading">
         <div className="modal-header"><div><p className="eyebrow">YOUR MONEY, YOUR WAY</p><h2 id="modal-heading">{heading}<span className="title-period">.</span></h2><p>{helper}</p></div><button className="icon-button modal-close" onClick={onClose} aria-label="Close dialog"><X size={19} /></button></div>
         <form onSubmit={onSubmit}>
-          <input type="hidden" name="kind" value={isDelete ? "delete" : isEdit ? "edit" : isSharedCreate ? "shared-expense" : isRepayment ? "repayment" : isIncome ? "income" : "expense"} />
-          {!isDelete && !isIncome && !isRepayment && <label className="form-label">{isSharedCreate ? "Bill category" : "Category"}<span className="select-wrap"><select name="category" value={category} disabled={isEdit && modal.entry.category === "Friends paid"} onChange={(event) => setCategory(event.target.value)}>{categories.filter((item) => item !== "Friends paid" || (!isSharedCreate && (!isEdit || modal.entry.category === "Friends paid"))).map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={15} /></span></label>}
+          <input type="hidden" name="kind" value={isDelete ? "delete" : isEdit ? "edit" : isSharedCreate ? "shared-expense" : isLoanRepayment ? "loan-repayment" : isRepayment ? "repayment" : isBorrow ? "borrow" : isIncome ? "income" : "expense"} />
+          {!isDelete && isIncome && <label className="form-label">Income type<span className="select-wrap"><select name="category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="Salary & income">Salary</option><option value="Other income">Other income</option></select><ChevronDown size={15} /></span></label>}
+          {!isDelete && !isIncome && !isBorrow && !isRepayment && !isLoanRepayment && <label className="form-label">{isSharedCreate ? "Bill category" : "Category"}<span className="select-wrap"><select name="category" value={category} disabled={isEdit && modal.entry.category === "Friends paid"} onChange={(event) => setCategory(event.target.value)}>{categories.filter((item) => item !== "Friends paid" || (!isSharedCreate && (!isEdit || modal.entry.category === "Friends paid"))).map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={15} /></span></label>}
+          {isIncome && <p className="field-hint">{category === "Salary & income" ? "Use the date your salary was credited. Spending-cycle analysis starts from this date." : "Other income is counted as income but does not reset your salary spending cycle."}</p>}
+          {activeTrip && (isSharedCreate || modal.kind === "expense") && <label className="trip-entry-toggle"><input type="checkbox" name="include_in_active_trip" defaultChecked /><span><strong>Add to {activeTrip.title}</strong><small>Uncheck for spending unrelated to this trip.</small></span></label>}
           {isSharedCreate && <label className="form-label">People in the split, including you<input name="member_count" type="number" min="2" max="100" step="1" defaultValue="2" required /><small className="field-hint">The remaining members are shown anonymously.</small></label>}
           {isEdit && modal.entry.is_shared_expense && <label className="form-label">People in the split, including you<input name="member_count" type="number" min="2" max="100" step="1" defaultValue={modal.entry.member_count ?? 2} required /></label>}
           {isEdit && modal.entry.category === "Friends paid" && <p className="repayment-note"><Heart size={16} /><span>This expense keeps its Friends paid category and recipient.</span></p>}
           {needsFriend && <label className="form-label">Friend’s name<input name="friend_name" placeholder="Who did you cover for?" required autoFocus /></label>}
-          {!isDelete && <label className="form-label">{isIncome ? "Income source" : "What was it for?"}<input name="note" placeholder={isIncome ? "e.g. Monthly salary" : needsFriend ? "e.g. Dinner last Friday" : "Add a note (optional)"} defaultValue={isEdit ? modal.entry.note : ""} required={isIncome} /></label>}
+          {isBorrow && <label className="form-label">Lender’s name<input name="lender_name" placeholder="Who lent you the money?" required autoFocus /></label>}
+          {!isDelete && <label className="form-label">{isIncome ? "Income source" : isBorrow ? "What is the loan for?" : isLoanRepayment ? "Note" : "What was it for?"}<input name="note" placeholder={isIncome ? "e.g. Monthly salary" : isBorrow ? "e.g. Emergency expense" : needsFriend ? "e.g. Dinner last Friday" : "Add a note (optional)"} defaultValue={isEdit ? modal.entry.note : ""} required={isIncome} /></label>}
           {!isDelete && <div className="form-two-col"><label className="form-label">Amount<span className="amount-input"><span>₹</span><input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" value={amount} onChange={(event) => setAmount(event.target.value)} required /></span></label><label className="form-label">Date<input name="date" type="date" defaultValue={isEdit ? modal.entry.date : today} required /></label></div>}
-          {isRepayment && <div className="repayment-note"><Heart size={16} /><span>A partial repayment is fine. Add just what they paid back today.</span></div>}
+          {(isRepayment || isLoanRepayment) && <div className="repayment-note"><Heart size={16} /><span>{isLoanRepayment ? "A partial repayment is fine. Enter the amount you are returning now." : "A partial repayment is fine. Add just what they paid back today."}</span></div>}
           {needsFriend && <div className="repayment-note"><Heart size={16} /><span>This expense will count against your balance until your friend pays you back.</span></div>}
-          <div className="modal-actions"><button type="button" className="button button-light" onClick={onClose}>Cancel</button><button type="submit" className={`button ${isDelete ? "button-danger" : "button-dark"}`}><Check size={16} />{isDelete ? "Delete expense" : isEdit ? "Save changes" : isSharedCreate ? "Create split" : isRepayment ? "Save repayment" : isIncome ? "Add income" : "Save expense"}</button></div>
+          <div className="modal-actions"><button type="button" className="button button-light" onClick={onClose}>Cancel</button><button type="submit" className={`button ${isDelete ? "button-danger" : "button-dark"}`}><Check size={16} />{isDelete ? "Delete expense" : isEdit ? "Save changes" : isSharedCreate ? "Create split" : isLoanRepayment ? "Save repayment" : isRepayment ? "Save repayment" : isBorrow ? "Record borrowing" : isIncome ? "Add income" : "Save expense"}</button></div>
         </form>
       </section>
     </div>

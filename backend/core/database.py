@@ -130,6 +130,30 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS trips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                title TEXT NOT NULL,
+                budget REAL CHECK (budget IS NULL OR budget > 0),
+                status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_seen_announcements (
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                announcement_id TEXT NOT NULL,
+                seen_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, announcement_id)
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS entries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'reimbursement')),
@@ -140,6 +164,7 @@ def initialize_database() -> None:
                 friend_name TEXT,
                 related_id INTEGER REFERENCES entries(id),
                 user_id INTEGER REFERENCES users(id),
+                trip_id INTEGER REFERENCES trips(id),
                 is_voided INTEGER NOT NULL DEFAULT 0
             )
             """
@@ -151,6 +176,8 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE entries ADD COLUMN user_id INTEGER REFERENCES users(id)")
         if "is_voided" not in entry_columns:
             connection.execute("ALTER TABLE entries ADD COLUMN is_voided INTEGER NOT NULL DEFAULT 0")
+        if "trip_id" not in entry_columns:
+            connection.execute("ALTER TABLE entries ADD COLUMN trip_id INTEGER REFERENCES trips(id)")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS audit_events (
@@ -234,6 +261,8 @@ def initialize_database() -> None:
             """
         )
         connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_user_date ON entries(user_id, entry_date)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_trip ON entries(user_id, trip_id, entry_date)")
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_one_active_per_user ON trips(user_id) WHERE status = 'active'")
         connection.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL"
         )
@@ -260,6 +289,26 @@ def initialize_postgres_database() -> None:
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL",
         """
+        CREATE TABLE IF NOT EXISTS trips (
+            id BIGSERIAL PRIMARY KEY,
+            user_id BIGINT NOT NULL REFERENCES users(id),
+            title TEXT NOT NULL,
+            budget DOUBLE PRECISION CHECK (budget IS NULL OR budget > 0),
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS user_seen_announcements (
+            user_id BIGINT NOT NULL REFERENCES users(id),
+            announcement_id TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, announcement_id)
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS entries (
             id BIGSERIAL PRIMARY KEY,
             type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'reimbursement')),
@@ -270,9 +319,11 @@ def initialize_postgres_database() -> None:
             friend_name TEXT,
             related_id BIGINT REFERENCES entries(id),
             user_id BIGINT REFERENCES users(id),
+            trip_id BIGINT REFERENCES trips(id),
             is_voided INTEGER NOT NULL DEFAULT 0
         )
         """,
+        "ALTER TABLE entries ADD COLUMN IF NOT EXISTS trip_id BIGINT REFERENCES trips(id)",
         """
         CREATE TABLE IF NOT EXISTS audit_events (
             id BIGSERIAL PRIMARY KEY,
@@ -334,6 +385,8 @@ def initialize_postgres_database() -> None:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_entries_user_date ON entries(user_id, entry_date)",
+        "CREATE INDEX IF NOT EXISTS idx_entries_trip ON entries(user_id, trip_id, entry_date)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_one_active_per_user ON trips(user_id) WHERE status = 'active'",
         "CREATE INDEX IF NOT EXISTS idx_entries_related ON entries(user_id, related_id)",
         "CREATE INDEX IF NOT EXISTS idx_audit_user_date ON audit_events(user_id, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_audit_date ON audit_events(created_at)",

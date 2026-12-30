@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from contextlib import nullcontext
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
@@ -173,6 +174,171 @@ class ApiIntegrationTests(unittest.TestCase):
             },
         )
         self.assertEqual(invalid_expense.status_code, 422)
+
+    def test_borrowing_tracks_receipt_repayment_and_undo_without_inflating_income(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "borrowing@example.com", "password": "borrowing-secure-password"},
+        )
+        headers = self.csrf(user)
+        created = user.post(
+            "/api/borrowings",
+            headers=headers,
+            json={
+                "amount": 1000,
+                "lender_name": "Asha",
+                "note": "Emergency",
+                "date": "2026-12-04",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        borrowing = created.json()
+        self.assertEqual(borrowing["friend_name"], "Asha")
+        self.assertEqual(user.get("/api/dashboard?month=2026-12").json()["income"], 0)
+        self.assertEqual(user.get("/api/dashboard?month=2026-12").json()["remaining"], 1000)
+
+        partial = user.post(
+            f"/api/borrowings/{borrowing['id']}/repayments",
+            headers=headers,
+            json={"amount": 300, "date": "2026-12-05", "note": ""},
+        )
+        self.assertEqual(partial.status_code, 201, partial.text)
+        self.assertEqual(user.get("/api/borrowings").json()[0]["outstanding"], 700)
+        dashboard = user.get("/api/dashboard?month=2026-12").json()
+        self.assertEqual(dashboard["income"], 0)
+        self.assertEqual(dashboard["remaining"], 700)
+        self.assertEqual(dashboard["loan_repayments"], 300)
+
+        repayment_id = partial.json()["id"]
+        edit_repayment = user.put(
+            f"/api/entries/{repayment_id}",
+            headers=headers,
+            json={"amount": 250},
+        )
+        self.assertEqual(edit_repayment.status_code, 409)
+        delete_repayment = user.delete(f"/api/entries/{repayment_id}", headers=headers)
+        self.assertEqual(delete_repayment.status_code, 409)
+
+        overpayment = user.post(
+            f"/api/borrowings/{borrowing['id']}/repayments",
+            headers=headers,
+            json={"amount": 701, "date": "2026-12-05", "note": ""},
+        )
+        self.assertEqual(overpayment.status_code, 422)
+
+        undone = user.post("/api/history/undo", headers=headers)
+        self.assertEqual(undone.status_code, 200, undone.text)
+        self.assertEqual(user.get("/api/borrowings").json()[0]["outstanding"], 1000)
+        redone = user.post("/api/history/redo", headers=headers)
+        self.assertEqual(redone.status_code, 200, redone.text)
+        self.assertEqual(user.get("/api/borrowings").json()[0]["outstanding"], 700)
+
+        self.assertEqual(self.bob.get("/api/borrowings").json(), [])
+
+    def test_trips_tag_expenses_preserve_balance_and_support_lifecycle(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "trips@example.com", "password": "trips-secure-password"},
+        )
+        headers = self.csrf(user)
+        today = date.today().isoformat()
+        user.post(
+            "/api/entries",
+            headers=headers,
+            json={
+                "type": "income", "amount": 2000, "category": "Salary & income",
+                "note": "Salary", "date": today,
+            },
+        )
+        created = user.post(
+            "/api/trips",
+            headers=headers,
+            json={"title": "Coastal weekend", "budget": 1000},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        trip_id = created.json()["id"]
+        second_trip = user.post(
+            "/api/trips",
+            headers=headers,
+            json={"title": "Another trip"},
+        )
+        self.assertEqual(second_trip.status_code, 409)
+
+        included = user.post(
+            "/api/entries",
+            headers=headers,
+            json={
+                "type": "expense", "amount": 500, "category": "Food & drink",
+                "note": "Dinner", "date": today,
+            },
+        )
+        self.assertEqual(included.status_code, 201, included.text)
+        self.assertEqual(included.json()["trip_id"], trip_id)
+        excluded = user.post(
+            "/api/entries",
+            headers=headers,
+            json={
+                "type": "expense", "amount": 250, "category": "Utilities",
+                "note": "Home bill", "date": today, "include_in_active_trip": False,
+            },
+        )
+        self.assertEqual(excluded.status_code, 201, excluded.text)
+        self.assertIsNone(excluded.json()["trip_id"])
+
+        split = user.post(
+            "/api/shared-expenses",
+            headers=headers,
+            json={
+                "amount": 200, "member_count": 2, "category": "Transport",
+                "note": "Taxi", "date": today,
+            },
+        )
+        self.assertEqual(split.status_code, 201, split.text)
+        paid = user.post(
+            f"/api/shared-expenses/{split.json()['id']}/members/{split.json()['members'][0]['id']}/settle",
+            headers=headers,
+            json={"status": "paid", "date": today},
+        )
+        self.assertEqual(paid.status_code, 200, paid.text)
+        trip = user.get("/api/trips").json()[0]
+        self.assertEqual(trip["net_spent"], 600)
+        self.assertEqual(trip["gross_spent"], 700)
+        self.assertEqual(trip["reimbursements"], 100)
+        self.assertEqual(
+            {item["category"]: item["amount"] for item in trip["categories"]},
+            {"Food & drink": 500, "Transport": 100},
+        )
+        self.assertEqual(user.get(f"/api/dashboard?month={date.today():%Y-%m}").json()["remaining"], 1150)
+        self.assertEqual(self.bob.get("/api/trips").json(), [])
+
+        renamed = user.post(
+            f"/api/trips/{trip_id}/edit",
+            headers=headers,
+            json={"title": "Coastal long weekend", "budget": 1200},
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        self.assertEqual(renamed.json()["title"], "Coastal long weekend")
+        self.assertEqual(renamed.json()["budget"], 1200)
+        completed = user.post(f"/api/trips/{trip_id}/complete", headers=headers)
+        self.assertEqual(completed.status_code, 200, completed.text)
+        self.assertEqual(completed.json()["status"], "completed")
+        next_trip = user.post(
+            "/api/trips",
+            headers=headers,
+            json={"title": "City break"},
+        )
+        self.assertEqual(next_trip.status_code, 201, next_trip.text)
+        reopen_conflict = user.post(f"/api/trips/{trip_id}/reopen", headers=headers)
+        self.assertEqual(reopen_conflict.status_code, 409)
+        self.assertEqual(
+            user.post(f"/api/trips/{next_trip.json()['id']}/complete", headers=headers).status_code,
+            200,
+        )
+        reopened = user.post(f"/api/trips/{trip_id}/reopen", headers=headers)
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["status"], "active")
 
     def test_google_sign_in_creates_and_links_verified_accounts(self) -> None:
         with (
@@ -367,7 +533,7 @@ class ApiIntegrationTests(unittest.TestCase):
         split = created.json()
         self.assertEqual(len(split["members"]), 3)
         self.assertEqual([member["share_amount"] for member in split["members"]], [250, 250, 250])
-        for screen in ("shared", "guide"):
+        for screen in ("shared", "borrowed", "trips", "guide"):
             activity = user.post(
                 "/api/events",
                 headers=headers,
@@ -484,6 +650,110 @@ class ApiIntegrationTests(unittest.TestCase):
         admin_data = self.admin.get("/api/admin/overview").json()
         self.assertGreaterEqual(admin_data["ai"]["requests"], 1)
         self.assertNotIn("What do my friends owe me?", str(admin_data))
+
+    def test_analyzer_tracks_spending_between_actual_salary_dates(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "salary-cycle@example.com", "password": "salary-cycle-secure-password"},
+        )
+        headers = self.csrf(user)
+        today = date.today()
+        previous_salary = today - timedelta(days=35)
+        latest_salary = today - timedelta(days=10)
+        invalid_expense = user.post(
+            "/api/entries",
+            headers=headers,
+            json={
+                "type": "expense", "amount": 10, "category": "Other income",
+                "note": "", "date": today.isoformat(),
+            },
+        )
+        self.assertEqual(invalid_expense.status_code, 422)
+
+        def add_entry(entry_type: str, amount: int, category: str, entry_date: date) -> dict:
+            response = user.post(
+                "/api/entries",
+                headers=headers,
+                json={
+                    "type": entry_type, "amount": amount, "category": category,
+                    "note": category, "date": entry_date.isoformat(),
+                },
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()
+
+        add_entry("income", 50000, "Salary & income", previous_salary)
+        add_entry("expense", 2500, "Food & drink", previous_salary + timedelta(days=5))
+        add_entry("income", 60000, "Salary & income", latest_salary)
+        add_entry("expense", 4000, "Food & drink", latest_salary + timedelta(days=2))
+        add_entry("expense", 2000, "Transport", latest_salary + timedelta(days=5))
+        other_income = add_entry(
+            "income", 5000, "Other income", latest_salary + timedelta(days=6),
+        )
+        self.assertEqual(other_income["category"], "Other income")
+
+        response = user.post(
+            "/api/analyze",
+            headers=headers,
+            json={
+                "message": "How am I spending since my last salary?",
+                "month": today.strftime("%Y-%m"),
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn(f"Since your last salary on {latest_salary.isoformat()}", response.json()["answer"])
+        self.assertIn("₹6,000", response.json()["answer"])
+        self.assertIn("higher than the previous salary cycle", response.json()["answer"])
+        self.assertIn("Food & drink is the top category at ₹4,000", response.json()["answer"])
+
+    def test_analyzer_explains_when_no_salary_cycle_is_recorded(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "no-salary@example.com", "password": "no-salary-secure-password"},
+        )
+        headers = self.csrf(user)
+        response = user.post(
+            "/api/analyze",
+            headers=headers,
+            json={
+                "message": "How am I spending since my last salary?",
+                "month": date.today().strftime("%Y-%m"),
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("don’t have a salary credit date yet", response.json()["answer"])
+
+    def test_release_announcements_are_seen_once_per_user(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "updates@example.com", "password": "updates-secure-password"},
+        )
+        headers = self.csrf(user)
+        announcements = user.get("/api/announcements")
+        self.assertEqual(announcements.status_code, 200, announcements.text)
+        self.assertTrue(announcements.json())
+        announcement = announcements.json()[0]
+        self.assertFalse(announcement["seen"])
+
+        seen = user.post(
+            f"/api/announcements/{announcement['id']}/seen",
+            headers=headers,
+        )
+        self.assertEqual(seen.status_code, 200, seen.text)
+        duplicate = user.post(
+            f"/api/announcements/{announcement['id']}/seen",
+            headers=headers,
+        )
+        self.assertEqual(duplicate.status_code, 200, duplicate.text)
+        self.assertTrue(user.get("/api/announcements").json()[0]["seen"])
+        self.assertFalse(self.bob.get("/api/announcements").json()[0]["seen"])
+        self.assertEqual(
+            user.post("/api/announcements/unknown/seen", headers=headers).status_code,
+            404,
+        )
 
     def test_existing_unowned_entries_are_migrated_to_bootstrap_admin(self) -> None:
         legacy_path = Path(_database_dir.name) / "legacy.sqlite3"

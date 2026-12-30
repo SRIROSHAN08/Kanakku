@@ -37,13 +37,20 @@ def undo_entry_action(connection: sqlite3.Connection, user_id: int, action: sqli
             raise HTTPException(status_code=409, detail="This repayment can no longer be undone")
         connection.execute("UPDATE entries SET is_voided = 1 WHERE id = ? AND user_id = ?", (entry["id"], user_id))
         return
+    if action["action_type"] == "loan_repayment_recorded":
+        if entry["type"] != "expense" or entry["category"] != "Loan repayment" or entry["is_voided"]:
+            raise HTTPException(status_code=409, detail="This loan repayment can no longer be undone")
+        connection.execute("UPDATE entries SET is_voided = 1 WHERE id = ? AND user_id = ?", (entry["id"], user_id))
+        return
     if action["action_type"] in {"entry_created", "shared_expense_created"}:
         if entry["is_voided"]:
             raise HTTPException(status_code=409, detail="This expense is already undone")
         active_repayments = connection.execute(
             """
             SELECT 1 FROM entries WHERE related_id = ? AND user_id = ?
-                AND type = 'reimbursement' AND is_voided = 0 LIMIT 1
+                AND is_voided = 0
+                AND (type = 'reimbursement' OR (type = 'expense' AND category = 'Loan repayment'))
+            LIMIT 1
             """,
             (entry["id"], user_id),
         ).fetchone()
@@ -58,6 +65,20 @@ def undo_entry_action(connection: sqlite3.Connection, user_id: int, action: sqli
             raise HTTPException(status_code=409, detail="Undo linked repayments before undoing this expense")
         connection.execute("UPDATE entries SET is_voided = 1 WHERE id = ? AND user_id = ?", (entry["id"], user_id))
         connection.execute("UPDATE shared_expenses SET is_voided = 1 WHERE entry_id = ? AND user_id = ?", (entry["id"], user_id))
+        return
+    if action["action_type"] == "borrowing_created":
+        if entry["is_voided"]:
+            raise HTTPException(status_code=409, detail="This borrowing is already undone")
+        active_repayments = connection.execute(
+            """
+            SELECT 1 FROM entries WHERE related_id = ? AND user_id = ? AND type = 'expense'
+                AND category = 'Loan repayment' AND is_voided = 0 LIMIT 1
+            """,
+            (entry["id"], user_id),
+        ).fetchone()
+        if active_repayments:
+            raise HTTPException(status_code=409, detail="Undo linked loan repayments before undoing this borrowing")
+        connection.execute("UPDATE entries SET is_voided = 1 WHERE id = ? AND user_id = ?", (entry["id"], user_id))
         return
     if action["action_type"] == "entry_deleted":
         if not entry["is_voided"]:
@@ -258,6 +279,17 @@ def redo(
                 raise HTTPException(status_code=409, detail="This expense is already deleted")
             connection.execute("UPDATE entries SET is_voided = 1 WHERE id = ?", (entry["id"],))
             connection.execute("UPDATE shared_expenses SET is_voided = 1 WHERE entry_id = ?", (entry["id"],))
+        elif action["action_type"] == "loan_repayment_recorded":
+            entry = connection.execute(
+                """
+                SELECT * FROM entries WHERE id = ? AND user_id = ? AND is_voided = 1
+                    AND type = 'expense' AND category = 'Loan repayment'
+                """,
+                (action["entry_id"], user["id"]),
+            ).fetchone()
+            if not entry:
+                raise HTTPException(status_code=409, detail="This loan repayment can no longer be redone")
+            connection.execute("UPDATE entries SET is_voided = 0 WHERE id = ? AND user_id = ?", (entry["id"], user["id"]))
         else:
             entry = connection.execute(
                 "SELECT * FROM entries WHERE id = ? AND user_id = ? AND is_voided = 1",
