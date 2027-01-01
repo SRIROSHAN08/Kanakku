@@ -3,7 +3,7 @@ import { ArrowDownLeft, ArrowUpRight, Bot, HandCoins, Heart, Map, Pencil, Shield
 const steps = [
   {
     number: "01", title: "Add what comes in",
-    body: "Choose Add income and select Salary or Other income. Enter the actual date salary was credited; the analyzer uses it to track spending cycles. Other income does not reset that cycle.",
+    body: "Choose Add income and select Salary or Other income. Enter the actual date salary was credited; your current available balance and pay-cycle cards follow that date across calendar months. Charts remain calendar-month views. Other income does not reset the salary cycle.",
     icon: <ArrowDownLeft size={17} />,
   },
   {

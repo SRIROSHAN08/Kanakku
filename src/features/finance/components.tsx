@@ -29,14 +29,15 @@ export function Overview({
     return { day, amount: item?.amount ?? 0 };
   });
   const maxCategory = Math.max(1, ...(dashboard?.categories ?? []).map((item) => item.amount));
+  const salaryCycle = dashboard?.salary_cycle;
 
   return (
     <section className="overview">
       <div className="page-heading-row overview-heading">
         <div>
-          <p className="eyebrow">{monthLabel(month)} <span className="eyebrow-dot">·</span> YOUR MONTH AT A GLANCE</p>
+          <p className="eyebrow">{salaryCycle ? `PAY CYCLE · SALARY CREDITED ${formatDate(salaryCycle.salary_date).toUpperCase()}` : `${monthLabel(month)} · YOUR MONTH AT A GLANCE`}</p>
           <h1>Your money, <span className="heading-accent">in balance.</span></h1>
-          <p className="page-subtitle">A little clarity goes a long way. Here’s where you stand.</p>
+          <p className="page-subtitle">{salaryCycle ? "Your available balance follows your salary date, not the calendar month. Charts below show this month." : "A little clarity goes a long way. Here’s where you stand."}</p>
         </div>
         <div className="heading-buttons">
           <button className="button button-light" onClick={onIncome}><Plus size={16} /> Add income</button>
@@ -46,12 +47,12 @@ export function Overview({
       <div className="summary-grid">
         <article className="balance-card">
           <div className="balance-top"><span className="card-label">LEFT TO SPEND</span><span className="balance-icon"><Wallet size={18} /></span></div>
-          <div className="balance-amount">{loading ? "—" : formatMoney(dashboard?.remaining ?? 0)}</div>
-          <div className="balance-bottom"><span className="balance-indicator"><span /></span> Income minus net expenses</div>
+          <div className="balance-amount">{loading ? "—" : formatMoney(salaryCycle?.remaining ?? dashboard?.remaining ?? 0)}</div>
+          <div className="balance-bottom"><span className="balance-indicator"><span /></span> {salaryCycle ? `Since salary credited ${formatDate(salaryCycle.salary_date)}` : "Income minus net expenses"}</div>
           <div className="balance-orbit orbit-one" /><div className="balance-orbit orbit-two" />
         </article>
-        <MetricCard label="INCOME" value={dashboard?.income ?? 0} icon={<ArrowDownLeft size={17} />} tone="green" foot="This month" loading={loading} />
-        <MetricCard label="NET EXPENSES" value={dashboard?.expenses ?? 0} icon={<ArrowUpRight size={17} />} tone="orange" foot="After repayments" loading={loading} />
+        <MetricCard label={salaryCycle ? "CYCLE INCOME" : "INCOME"} value={salaryCycle?.income ?? dashboard?.income ?? 0} icon={<ArrowDownLeft size={17} />} tone="green" foot={salaryCycle ? "Since last salary" : "This month"} loading={loading} />
+        <MetricCard label={salaryCycle ? "CYCLE SPENDING" : "NET EXPENSES"} value={salaryCycle?.expenses ?? dashboard?.expenses ?? 0} icon={<ArrowUpRight size={17} />} tone="orange" foot={salaryCycle ? "Since last salary" : "After repayments"} loading={loading} />
         <MetricCard label="SHARED BALANCES" value={dashboard?.friends_owe ?? 0} icon={<Heart size={16} />} tone="lavender" foot={`${dashboard?.open_loans ?? 0} open ${dashboard?.open_loans === 1 ? "payment" : "payments"}`} loading={loading} />
       </div>
       <div className="content-grid">

@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from backend.main import app
 from backend.api import auth as auth_module
+from backend.api import entries as entries_module
 from backend import main as main_module
 from backend.core import database as database_module
 
@@ -174,6 +175,44 @@ class ApiIntegrationTests(unittest.TestCase):
             },
         )
         self.assertEqual(invalid_expense.status_code, 422)
+
+    def test_dashboard_current_balance_carries_salary_across_calendar_month(self) -> None:
+        user = TestClient(app)
+        user.post(
+            "/api/auth/register",
+            json={"email": "yearend@example.com", "password": "yearend-secure-password"},
+        )
+        headers = self.csrf(user)
+        for entry_type, amount, category, entry_date in (
+            ("income", 50000, "Salary & income", "2026-12-31"),
+            ("expense", 12000, "Food & drink", "2026-12-30"),
+            ("expense", 1000, "Transport", "2026-12-31"),
+            ("expense", 1500, "Food & drink", "2027-01-01"),
+        ):
+            response = user.post(
+                "/api/entries",
+                headers=headers,
+                json={
+                    "type": entry_type, "amount": amount, "category": category,
+                    "note": category, "date": entry_date,
+                },
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+
+        class FixedDate(date):
+            @classmethod
+            def today(cls) -> date:
+                return cls(2027, 1, 1)
+
+        with patch.object(entries_module, "DateType", FixedDate):
+            dashboard = user.get("/api/dashboard?month=2027-01").json()
+
+        self.assertEqual(dashboard["income"], 0)
+        self.assertEqual(dashboard["remaining"], -1500)
+        self.assertEqual(dashboard["salary_cycle"]["salary_date"], "2026-12-31")
+        self.assertEqual(dashboard["salary_cycle"]["income"], 50000)
+        self.assertEqual(dashboard["salary_cycle"]["expenses"], 2500)
+        self.assertEqual(dashboard["salary_cycle"]["remaining"], 47500)
 
     def test_borrowing_tracks_receipt_repayment_and_undo_without_inflating_income(self) -> None:
         user = TestClient(app)

@@ -24,6 +24,15 @@ export type Entry = {
 
 export type Dashboard = {
   month: string;
+  salary_cycle: {
+    salary_date: string;
+    income: number;
+    gross_expenses: number;
+    expenses: number;
+    reimbursements: number;
+    borrowed: number;
+    remaining: number;
+  } | null;
   income: number;
   gross_expenses: number;
   reimbursements: number;

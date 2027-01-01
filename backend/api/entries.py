@@ -86,6 +86,7 @@ def dashboard(
     user: dict = Depends(get_current_user),
     connection: sqlite3.Connection = Depends(get_connection),
 ) -> dict:
+    today = DateType.today()
     start, end = month_bounds(month)
     rows = connection.execute(
         """
@@ -103,6 +104,51 @@ def dashboard(
     income -= borrowed
     gross_expenses = sum(row["amount"] for row in rows if row["type"] == "expense")
     reimbursements = sum(row["amount"] for row in rows if row["type"] == "reimbursement")
+    salary_cycle = None
+    if month == today.strftime("%Y-%m"):
+        latest_salary = connection.execute(
+            """
+            SELECT entry_date FROM entries
+            WHERE user_id = ? AND is_voided = 0 AND type = 'income'
+                AND category = 'Salary & income' AND entry_date <= ?
+            ORDER BY entry_date DESC, id DESC LIMIT 1
+            """,
+            (user["id"], today.isoformat()),
+        ).fetchone()
+        if latest_salary:
+            salary_date = latest_salary["entry_date"]
+            cycle_rows = connection.execute(
+                """
+                SELECT type, category, amount FROM entries
+                WHERE user_id = ? AND is_voided = 0
+                    AND entry_date >= ? AND entry_date <= ?
+                """,
+                (user["id"], salary_date, today.isoformat()),
+            ).fetchall()
+            cycle_income = sum(
+                row["amount"] for row in cycle_rows
+                if row["type"] == "income" and row["category"] != "Borrowed money"
+            )
+            cycle_borrowed = sum(
+                row["amount"] for row in cycle_rows
+                if row["type"] == "income" and row["category"] == "Borrowed money"
+            )
+            cycle_gross_expenses = sum(row["amount"] for row in cycle_rows if row["type"] == "expense")
+            cycle_reimbursements = sum(
+                row["amount"] for row in cycle_rows if row["type"] == "reimbursement"
+            )
+            salary_cycle = {
+                "salary_date": salary_date,
+                "income": round(cycle_income, 2),
+                "gross_expenses": round(cycle_gross_expenses, 2),
+                "expenses": round(max(0, cycle_gross_expenses - cycle_reimbursements), 2),
+                "reimbursements": round(cycle_reimbursements, 2),
+                "borrowed": round(cycle_borrowed, 2),
+                "remaining": round(
+                    cycle_income - cycle_gross_expenses + cycle_reimbursements + cycle_borrowed,
+                    2,
+                ),
+            }
     categories: dict[str, float] = {}
     daily: dict[str, float] = {}
     expense_categories = {
@@ -137,6 +183,7 @@ def dashboard(
     split_open = sum(split["outstanding"] > 0 for split in splits)
     return {
         "month": month,
+        "salary_cycle": salary_cycle,
         "income": round(income, 2),
         "gross_expenses": round(gross_expenses, 2),
         "reimbursements": round(reimbursements, 2),
